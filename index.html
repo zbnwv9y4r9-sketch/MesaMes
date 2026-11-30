@@ -245,6 +245,22 @@ td select{border-radius:999px;padding:4px 10px}
 }
 header .logo{width:40px;height:40px;flex:none;background:none;border-radius:0;display:block}
 @media (max-width:480px){header .logo{width:36px;height:36px}}
+/* Presupuestos */
+.bud{padding:9px 0;border-top:1px solid var(--border)}.bud:first-child{border-top:0}
+.bud .top{display:flex;justify-content:space-between;gap:10px;align-items:baseline;font-size:14px;flex-wrap:wrap}
+.bud .top .amt{font-variant-numeric:tabular-nums;color:var(--muted)}.bud .top .amt b{color:var(--text)}
+.bud .bar{height:8px;border-radius:99px;background:var(--surface2);margin:6px 0 4px;overflow:hidden}
+.bud .bar i{display:block;height:100%;border-radius:99px;background:var(--accent)}
+.bud.near .bar i{background:var(--warn)}.bud.over .bar i{background:var(--out)}
+.bud .st{font-size:12.5px;color:var(--muted)}.bud.near .st{color:var(--warn)}.bud.over .st{color:var(--out);font-weight:600}.bud.pace .st{color:var(--warn)}
+.budal{display:flex;gap:10px;align-items:center;border-radius:12px;padding:10px 12px;margin-bottom:10px;font-size:14px}
+.budal.over{background:var(--out-soft);color:var(--out)}.budal.near{background:var(--warn-soft);color:var(--warn)}.budal.ok{background:var(--in-soft);color:var(--in)}
+.budal b{font-weight:700}
+.budgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:8px 16px;margin:6px 0 12px}
+.budgrid label{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:14px}
+.budgrid input{width:110px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;padding:7px 10px;text-align:right}
+.budacts{display:flex;gap:8px;flex-wrap:wrap}
+@media (max-width:640px){.budgrid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -286,6 +302,13 @@ header .logo{width:40px;height:40px;flex:none;background:none;border-radius:0;di
           <div id="shares"></div>
         </div>
       </div>
+    </div>
+
+    <div class="card mt" id="budgetCard">
+      <h2>Presupuesto del mes <small id="budLbl"></small><span class="spacer"></span><button class="btn sm ghost" id="budEdit">Editar presupuestos</button></h2>
+      <div id="budAlerts"></div>
+      <div id="budList"></div>
+      <div id="budEditor" class="hidden"></div>
     </div>
 
     <div class="grid two mt">
@@ -407,7 +430,7 @@ const store = {
   async get(k){ if(!this.db) return this.mem; try{ return await new Promise((res,rej)=>{const r=this.db.transaction('kv').objectStore('kv').get(k);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)}) }catch(e){return this.mem} },
   async set(k,v){ this.mem=v; if(!this.db) return; try{ await new Promise((res,rej)=>{const tx=this.db.transaction('kv','readwrite');tx.objectStore('kv').put(v,k);tx.oncomplete=res;tx.onerror=()=>rej(tx.error)}) }catch(e){} }
 };
-const blank = () => ({ files:[], manual:[], overrides:{}, rules:{}, includeInternal:false });
+const blank = () => ({ files:[], manual:[], overrides:{}, rules:{}, budgets:{}, includeInternal:false });
 let state = blank();
 const save = () => store.set('state', JSON.parse(JSON.stringify(state)));
 
@@ -854,6 +877,59 @@ function deltaHtml(a,b,goodWhenDown=true, showAbs=false){
   return `<span class="delta ${cls}">${up?'▲':'▼'} ${showAbs?fmt(Math.abs(diff)):Math.abs(p).toFixed(0)+'%'}</span>`;
 }
 
+
+/* ============================ Presupuesto por rubro ============================ */
+let budEditing = false;
+function renderBudget(B, txns, isCur, dayNow, monthKeyB){
+  const bud = state.budgets || {};
+  const withBud = GROUPS.map(x=>x[0]).filter(g=>bud[g]>0);
+  $('#budLbl').textContent = '· ' + monthShort(monthKeyB);
+  $('#budEdit').textContent = budEditing ? 'Cerrar' : (withBud.length ? 'Editar presupuestos' : 'Fijar presupuestos');
+  $('#budEditor').classList.toggle('hidden', !budEditing);
+  if (!withBud.length){
+    $('#budAlerts').innerHTML = ''; 
+    $('#budList').innerHTML = budEditing ? '' : `<div class="empty">Aún no tienes presupuestos.<br><small>Fija cuánto quieres gastar al mes en cada rubro y MesaMes te avisa cuando te acerques o te pases.</small></div>`;
+    return;
+  }
+  const dm = dim(monthKeyB);
+  const rows = withBud.map(g=>{
+    const limit = bud[g], spent = B.byGroup[g]||0, ratio = spent/limit;
+    const proj = isCur ? spent/Math.max(1,dayNow)*dm : spent;
+    let st = 'ok', msg;
+    if (ratio>=1){ st='over'; msg = `Te pasaste por ${fmt(spent-limit)} (${(ratio*100).toFixed(0)}% del presupuesto).`; }
+    else if (ratio>=0.8){ st='near'; msg = `Vas en ${(ratio*100).toFixed(0)}%: te quedan ${fmt(limit-spent)}.`; }
+    else if (isCur && proj>limit && spent>0){ st='pace'; msg = `Al ritmo actual cerrarías en ${fmt0(proj)}, por encima del límite.`; }
+    else msg = `Te quedan ${fmt(limit-spent)}.`;
+    return {g, limit, spent, ratio, st, msg};
+  });
+  const over = rows.filter(r=>r.st==='over'), near = rows.filter(r=>r.st==='near'), pace = rows.filter(r=>r.st==='pace');
+  let al = '';
+  if (over.length) al += `<div class="budal over"><span>⚠️</span><span>Te pasaste en <b>${over.map(r=>esc(r.g)).join(', ')}</b>.</span></div>`;
+  if (near.length) al += `<div class="budal near"><span>🔔</span><span>Cerca del límite: <b>${near.map(r=>esc(r.g)).join(', ')}</b> (80% o más).</span></div>`;
+  if (pace.length) al += `<div class="budal near"><span>📈</span><span>Al ritmo de este mes podrías pasarte en: <b>${pace.map(r=>esc(r.g)).join(', ')}</b>.</span></div>`;
+  if (!over.length && !near.length && !pace.length) al = `<div class="budal ok"><span>✅</span><span>Todo dentro del presupuesto.</span></div>`;
+  $('#budAlerts').innerHTML = al;
+  const order = {over:0, near:1, pace:2, ok:3};
+  $('#budList').innerHTML = rows.sort((a,b)=>order[a.st]-order[b.st] || b.ratio-a.ratio).map(r=>
+    `<div class="bud ${r.st}"><div class="top"><span>${esc(r.g)}</span><span class="amt"><b>${fmt(r.spent)}</b> de ${fmt0(r.limit)}</span></div><div class="bar"><i style="width:${Math.min(100,r.ratio*100)}%"></i></div><div class="st">${r.msg}</div></div>`).join('');
+}
+function openBudgetEditor(){
+  const bud = state.budgets || {};
+  $('#budEditor').innerHTML = `<p class="note" style="margin-top:0">Escribe el máximo que quieres gastar cada mes en el rubro. Déjalo vacío si no quieres presupuesto para ese rubro.</p>
+    <div class="budgrid">${GROUPS.map(([g])=>`<label><span>${esc(g)}</span><input type="number" inputmode="decimal" min="0" step="5" data-bg="${esc(g)}" placeholder="—" value="${bud[g]>0?bud[g]:''}"></label>`).join('')}</div>
+    <div class="budacts"><button class="btn primary sm" id="budSave">Guardar</button><button class="btn sm" id="budSuggest">Sugerir según mis meses anteriores</button><button class="btn sm danger" id="budClear">Quitar todos</button></div>`;
+}
+function suggestBudgets(){
+  const txns = allTxns(); const months = [...new Set(txns.map(t=>monthKey(t.date)))].filter(m=>m<CUR);
+  if (!months.length){ toast('Necesito al menos un mes anterior con datos para sugerir.'); return; }
+  const tot = {}; for (const m of months){ const S = summarize(txns, m, state.includeInternal); for (const [g,v] of Object.entries(S.byGroup)) tot[g]=(tot[g]||0)+v; }
+  document.querySelectorAll('#budEditor [data-bg]').forEach(inp=>{
+    const avg = (tot[inp.dataset.bg]||0)/months.length;
+    inp.value = avg>=1 ? Math.ceil(avg/10)*10 : '';
+  });
+  toast(`Sugerido con el promedio de ${months.length} mes${months.length>1?'es':''} anterior${months.length>1?'es':''}. Ajusta y presiona Guardar.`);
+}
+
 /* ============================ Página 1 · Resumen ============================ */
 let monthA = shiftMonth(CUR,-1), monthB = CUR, allOpen = false;
 function renderResumen(){
@@ -917,6 +993,7 @@ function renderResumen(){
   if (!ins.length) add('i','var(--surface2)','var(--muted)','Sin movimientos para analizar en estos meses.');
   $('#insights').innerHTML = ins.join('');
 
+  renderBudget(B, txns, isCur, dayNow, monthB);
   $('#lineChart').innerHTML = lineChart(A,B,la,lb);
 
   // Detalle por rubro mes vs mes
@@ -1037,6 +1114,16 @@ $('#monthA').onchange = e => { monthA=e.target.value; renderResumen(); };
 $('#monthB').onchange = e => { monthB=e.target.value; monthA=shiftMonth(monthB,-1); renderResumen(); };
 $('#resetMonths').onclick = () => { monthB=CUR; monthA=shiftMonth(CUR,-1); renderResumen(); };
 $('#inclInternal').onchange = e => { state.includeInternal=e.target.checked; save(); renderResumen(); };
+$('#budEdit').onclick = () => { budEditing=!budEditing; if (budEditing) openBudgetEditor(); renderResumen(); };
+$('#budEditor').addEventListener('click', e => {
+  const id = e.target.closest('button')?.id; if (!id) return;
+  if (id==='budSuggest') suggestBudgets();
+  else if (id==='budClear'){ if (!confirm('¿Quitar todos los presupuestos?')) return; state.budgets={}; save(); budEditing=false; renderResumen(); }
+  else if (id==='budSave'){
+    const b = {}; document.querySelectorAll('#budEditor [data-bg]').forEach(i=>{ const v=parseFloat(i.value); if (v>0) b[i.dataset.bg]=Math.round(v*100)/100; });
+    state.budgets=b; save(); budEditing=false; renderResumen(); toast(Object.keys(b).length?'Presupuestos guardados.':'Sin presupuestos.');
+  }
+});
 $('#toggleAll').onclick = () => { allOpen=!allOpen; renderResumen(); };
 ['#fMonth','#fType','#fCat'].forEach(s=>$(s).onchange=renderDatos);
 $('#fSearch').oninput = renderDatos;
